@@ -1,7 +1,7 @@
 {
     "source": "Yahoo Finance",
-    "download_timestamp": "2026-11-13T14:02:48.770860",
-    "start_date_requested": "2010-01-01",
+    "download_timestamp": "2026-12-06T16:25:10.727328",
+    "start_date_requested": "2000-01-01",
     "end_date_exclusive": "2026-10-31",
     "interval": "1d",
     "price_field": [
@@ -23,8 +23,8 @@
         "WTI_High",
         "WTI_Low"
     ],
-    "rows": 4233,
-    "first_observation": "2010-01-04",
+    "rows": 6576,
+    "first_observation": "2000-08-23",
     "last_observation": "2026-10-30",
     "missing_values_by_column": {
         "WTI": 0,

@@ -38,10 +38,10 @@ import yfinance as yf
 # DataFrame de precios y muestra un resumen de la descarga o del archivo leído."
 
 
-start_date = "2010-01-01"
+start_date = "2001-01-01"
 
 # Se fija como última fecha de descarga el último día del mes de Octubre 2026.
-end_date = datetime(2026, 10, 31).strftime("%Y-%m-%d")
+end_date = datetime(2026, 11, 30).strftime("%Y-%m-%d")
 
 parameters = {
     "WTI": "CL=F",# precio del petróleo crudo de referencia de Estados Unidos WTI
