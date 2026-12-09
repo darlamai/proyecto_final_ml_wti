@@ -40,20 +40,40 @@ import yfinance as yf
 
 start_date = "2001-01-01"
 
-# Se fija como última fecha de descarga el último día del mes de Octubre 2026.
+# Se fija como última fecha de descarga el último día del mes de Noviembre 2026.
 end_date = datetime(2026, 11, 30).strftime("%Y-%m-%d")
 
-parameters = {
-    "WTI": "CL=F",# precio del petróleo crudo de referencia de Estados Unidos WTI
+
+# Nombre de la variable en el proyecto → ticker de Yahoo Finance.
+tickers = {
+    "WTI":   "CL=F",      # futuro del petróleo crudo West Texas Intermediate
+    "VIX":   "^VIX",      # índice de volatilidad del S&P 500
+    "DXY":   "DX-Y.NYB",  # índice del dólar estadounidense
+    "GOLD":  "GC=F",      # futuro del oro
+    "SP500": "^GSPC",     # índice S&P 500
+    "NG":    "NG=F",      # futuro del gas natural
+    "TNX":   "^TNX",      # rendimiento del Treasury a 10 años (tasa en %)
 }
+
+
 
 # Campos de Yahoo que se guardan y nombre de la columna en el CSV.
 # El cierre conserva el nombre "WTI" para no cambiar el resto del proyecto.
 fields = {
-    "Close": "WTI",       # precio de cierre
-    "High": "WTI_High",   # precio máximo del día
-    "Low": "WTI_Low",     # precio mínimo del día
+    "WTI":   {"Close": "WTI", "High": "WTI_High", "Low": "WTI_Low"},
+    "VIX":   {"Close": "VIX"},
+    "DXY":   {"Close": "DXY"},
+    "GOLD":  {"Close": "GOLD"},
+    "SP500": {"Close": "SP500"},
+    "NG":    {"Close": "NG"},
+    "TNX":   {"Close": "TNX"},
 }
+
+
+
+# Orden final de las columnas del CSV.
+columnas_finales = [col for por_variable in fields.values() for col in por_variable.values()]
+
 
 project_root = Path(__file__).resolve().parents[1]
 raw_dir = project_root / "data" / "raw"
@@ -71,7 +91,7 @@ def download_prices() -> pd.DataFrame:
     """Descarga el cierre, el máximo y el mínimo diarios del precio del petróleo WTI."""
 
     downloaded = yf.download(
-        tickers=list(parameters.values()),
+        tickers=list(tickers.values()),
         start=start_date,
         end=end_date,
         interval="1d",
@@ -82,54 +102,57 @@ def download_prices() -> pd.DataFrame:
         threads=True,
     )
 
-
     if downloaded.empty:
         raise RuntimeError(
             "La descarga no devolvió datos. "
             "Verifica tu conexión y los símbolos."
         )
 
-    ticker = parameters["WTI"]
     columnas = {}
 
-    # Extraer Close, High y Low, sin utilizar Open ni Volume.
-    for field, nombre in fields.items():
+    # Extraer los campos de cada variable (sin Open, Adj Close ni Volume).
+    for variable, campos_variable in fields.items():
+        ticker = tickers[variable]
 
-        if isinstance(downloaded.columns, pd.MultiIndex):
-            if field not in downloaded.columns.get_level_values(0):
-                raise ValueError(f"No se encontró la columna {field}.")
+        for campo, nombre in campos_variable.items():
+            if isinstance(downloaded.columns, pd.MultiIndex):
+                if (campo, ticker) not in downloaded.columns:
+                    raise ValueError(f"No se encontró {campo} de {variable} ({ticker}).")
+                serie = downloaded[(campo, ticker)]
+            else:
+                # Protección por si Yahoo devuelve columnas simples (un solo ticker).
+                if campo not in downloaded.columns:
+                    raise ValueError(f"No se encontró la columna {campo}.")
+                serie = downloaded[campo]
 
-            data = downloaded.xs(
-                field,
-                axis=1,
-                level=0,
-            )
-            serie = data[ticker] if ticker in data.columns else data.iloc[:, 0]
-        else:
-            # Protección por si Yahoo devuelve una sola serie.
-            if field not in downloaded.columns:
-                raise ValueError(f"No se encontró la columna {field}.")
-
-            serie = downloaded[field]
-
-        columnas[nombre] = serie.astype(float)
+            columnas[nombre] = serie.astype(float)
 
     prices = pd.DataFrame(columnas)
 
     # Comprobar que estén presentes todas las columnas
-    missing_columns = set(fields.values()) - set(prices.columns)
-
+    missing_columns = set(columnas_finales) - set(prices.columns)
     if missing_columns:
-        raise ValueError(
-            f"Faltan columnas en la descarga: {sorted(missing_columns)}"
-        )
+        raise ValueError(f"Faltan columnas en la descarga: {sorted(missing_columns)}")
 
-    prices = prices[list(fields.values())].sort_index()
+    prices = prices[columnas_finales].sort_index()
     prices.index = pd.to_datetime(prices.index)
     prices.index.name = "Date"
 
+    # Se conservan solo los días en que cotizó el WTI (la variable objetivo).
+    # Las exógenas pueden quedar con faltantes por feriados distintos; no se imputan aquí.
+    prices = prices.dropna(subset=["WTI", "WTI_High", "WTI_Low"], how="all")
+
     return prices
 
+
+
+def resumen_por_columna(prices: pd.DataFrame) -> pd.DataFrame:
+    """Primera fecha con dato, última fecha y faltantes por columna."""
+    return pd.DataFrame({
+        "primera_fecha": prices.apply(lambda s: s.first_valid_index()),
+        "ultima_fecha": prices.apply(lambda s: s.last_valid_index()),
+        "faltantes": prices.isna().sum(),
+    })
 
 
 
@@ -163,7 +186,13 @@ def main() -> pd.DataFrame:
             parse_dates=True,
         )
 
-        faltan = set(fields.values()) - set(prices.columns)
+        columnas_esperadas = {
+            columna
+            for campos in fields.values()
+            for columna in campos.values()
+        }
+
+        faltan = columnas_esperadas - set(prices.columns)
 
         if not faltan:
 
@@ -224,27 +253,32 @@ def main() -> pd.DataFrame:
     # 5. Generar metadatos
     # --------------------------------------------------------
 
+    resumen = resumen_por_columna(prices)
+
     metadata = {
         "source": "Yahoo Finance",
         "download_timestamp": datetime.now().isoformat(),
         "start_date_requested": start_date,
         "end_date_exclusive": end_date,
         "interval": "1d",
-        "price_field": list(fields.keys()),
-        "column_names": fields,
         "auto_adjust": False,
-        "tickers": parameters,
+        "tickers": tickers,
+        "fields_by_variable": fields,
         "columns": list(prices.columns),
         "rows": int(len(prices)),
         "first_observation": str(prices.index.min().date()),
         "last_observation": str(prices.index.max().date()),
+        "first_valid_date_by_column": {
+            col: str(fecha.date()) if pd.notna(fecha) else None
+            for col, fecha in resumen["primera_fecha"].items()
+        },
         "missing_values_by_column": {
-            col: int(prices[col].isna().sum())
-            for col in prices.columns
+            col: int(n) for col, n in resumen["faltantes"].items()
         },
         "note": (
-            "Datos originales descargados. "
-            "No se han imputado faltantes ni calculado retornos."
+            "Datos originales descargados. Se conservan solo los días en que cotizó el WTI. "
+            "No se han imputado faltantes ni calculado retornos. "
+            "TNX es una tasa (rendimiento en %), no un precio."
         ),
     }
 
@@ -263,8 +297,8 @@ def main() -> pd.DataFrame:
     print(f"Última fecha: {prices.index.max().date()}")
     print(f"\nDatos guardados en: {csv_path}")
     print(f"Metadatos guardados en: {metadata_path}")
-    print("\nValores faltantes por serie:")
-    print(prices.isna().sum())
+    print("\nResumen por columna:")
+    print(resumen)
 
     return prices
 

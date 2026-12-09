@@ -1,0 +1,79 @@
+{
+    "source": "Yahoo Finance",
+    "download_timestamp": "2026-12-09T05:29:21.786316",
+    "start_date_requested": "2001-01-01",
+    "end_date_exclusive": "2026-11-30",
+    "interval": "1d",
+    "auto_adjust": false,
+    "tickers": {
+        "WTI": "CL=F",
+        "VIX": "^VIX",
+        "DXY": "DX-Y.NYB",
+        "GOLD": "GC=F",
+        "SP500": "^GSPC",
+        "NG": "NG=F",
+        "TNX": "^TNX"
+    },
+    "fields_by_variable": {
+        "WTI": {
+            "Close": "WTI",
+            "High": "WTI_High",
+            "Low": "WTI_Low"
+        },
+        "VIX": {
+            "Close": "VIX"
+        },
+        "DXY": {
+            "Close": "DXY"
+        },
+        "GOLD": {
+            "Close": "GOLD"
+        },
+        "SP500": {
+            "Close": "SP500"
+        },
+        "NG": {
+            "Close": "NG"
+        },
+        "TNX": {
+            "Close": "TNX"
+        }
+    },
+    "columns": [
+        "WTI",
+        "WTI_High",
+        "WTI_Low",
+        "VIX",
+        "DXY",
+        "GOLD",
+        "SP500",
+        "NG",
+        "TNX"
+    ],
+    "rows": 6506,
+    "first_observation": "2001-01-02",
+    "last_observation": "2026-11-27",
+    "first_valid_date_by_column": {
+        "WTI": "2001-01-02",
+        "WTI_High": "2001-01-02",
+        "WTI_Low": "2001-01-02",
+        "VIX": "2001-01-02",
+        "DXY": "2001-01-02",
+        "GOLD": "2001-01-02",
+        "SP500": "2001-01-02",
+        "NG": "2001-01-02",
+        "TNX": "2001-01-02"
+    },
+    "missing_values_by_column": {
+        "WTI": 0,
+        "WTI_High": 0,
+        "WTI_Low": 0,
+        "VIX": 5,
+        "DXY": 3,
+        "GOLD": 5,
+        "SP500": 5,
+        "NG": 0,
+        "TNX": 10
+    },
+    "note": "Datos originales descargados. Se conservan solo los días en que cotizó el WTI. No se han imputado faltantes ni calculado retornos. TNX es una tasa (rendimiento en %), no un precio."
+}
