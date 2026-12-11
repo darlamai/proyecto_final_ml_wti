@@ -40,6 +40,12 @@
 
 import pandas as pd
 
+from pandas.tseries.holiday import (
+    AbstractHolidayCalendar,
+    USFederalHolidayCalendar,
+    GoodFriday
+)
+
 from . import config as cfg
 
 
@@ -261,5 +267,94 @@ def drop_missing_rows(base, umbral=None):
     return base, filas.iloc[0:0]
 
 
+def auditar_fechas_feriados_us(fechas, mostrar=True):
+    """
+    Audita un conjunto de fechas contra el calendario de
+    feriados federales de EE.UU. + Good Friday.
 
+    Parámetros
+    ----------
+    fechas : iterable de fechas
+        DatetimeIndex, Serie, lista o arreglo de fechas.
+
+    mostrar : bool, default=True
+        Si True, imprime el detalle y resumen.
+
+    Retorna
+    -------
+    pd.DataFrame
+        Tabla de auditoría.
+    """
+
+    # Convertir a DatetimeIndex
+    fechas = pd.to_datetime(fechas)
+    fechas = pd.DatetimeIndex(fechas)
+
+    if len(fechas) == 0:
+        raise ValueError("No se recibieron fechas para analizar.")
+
+    fecha_inicio = fechas.min()
+    fecha_fin = fechas.max()
+
+    # Calendario combinado
+    class USHolidayCalendar(AbstractHolidayCalendar):
+        rules = USFederalHolidayCalendar.rules + [GoodFriday]
+
+    cal = USHolidayCalendar()
+
+    feriados = cal.holidays(
+        start=fecha_inicio,
+        end=fecha_fin,
+        return_name=True
+    )
+
+    # Tabla de auditoría
+    auditoria = pd.DataFrame({
+        "Fecha": fechas
+    })
+
+    auditoria["Dia_semana"] = auditoria["Fecha"].dt.day_name()
+    auditoria["Anio"] = auditoria["Fecha"].dt.year
+    auditoria["Mes"] = auditoria["Fecha"].dt.month
+    auditoria["Dia"] = auditoria["Fecha"].dt.day
+
+    auditoria["Feriado_US"] = (
+        auditoria["Fecha"]
+        .dt.normalize()
+        .map(feriados)
+    )
+
+    auditoria["Clasificacion"] = auditoria["Feriado_US"].apply(
+        lambda x:
+            "Feriado identificado"
+            if pd.notna(x)
+            else "No identificado en calendario"
+    )
+
+    auditoria = auditoria.sort_values("Fecha")
+
+    if mostrar:
+
+        print("\nDETALLE")
+        print("-" * 80)
+        print(auditoria.to_string(index=False))
+
+        print("\nRESUMEN")
+        print("-" * 80)
+        print(auditoria["Clasificacion"].value_counts())
+
+        print("\nFechas no identificadas:")
+        print("-" * 80)
+
+        no_identificadas = auditoria.loc[
+            auditoria["Clasificacion"] == "No identificado en calendario",
+            ["Fecha", "Dia_semana"]
+        ]
+
+        if len(no_identificadas) > 0:
+            print(no_identificadas.to_string(index=False))
+        else:
+            print("Todas las fechas fueron identificadas.")
+
+    return auditoria
 
