@@ -109,46 +109,6 @@ def saltos_extremos(base, top=5):
     )
 
 
-def dias_sin_cambio(base):
-    """
-    Identifica las fechas en que una serie tiene el mismo valor
-    que en la observación anterior.
-
-    La comparación se realiza entre filas consecutivas del DataFrame,
-    que normalmente corresponden a sesiones de negociación consecutivas.
-
-    Parameters
-    ----------
-    base : pd.DataFrame
-        DataFrame con índice de fechas y una o más series numéricas.
-
-    Returns
-    -------
-    pd.DataFrame
-        Tabla con la serie, la fecha actual, la fecha previa
-        y el valor que se mantuvo sin cambio.
-    """
-    filas = []
-
-    for columna in base.columns:
-        sin_cambio = base[columna].eq(base[columna].shift(1))
-
-        for fecha in base.index[sin_cambio]:
-            posicion = base.index.get_loc(fecha)
-
-            filas.append({
-                "serie": columna,
-                "fecha_previa": base.index[posicion - 1].date(),
-                "fecha": fecha.date(),
-                "valor": base[columna].loc[fecha],
-            })
-
-    return pd.DataFrame(
-        filas,
-        columns=["serie", "fecha_previa", "fecha", "valor"],
-    )
-
-
 def top_movimientos_diarios(base, columna="WTI", top=10):
     """
     Devuelve los mayores movimientos diarios de una serie de precios.
@@ -462,6 +422,115 @@ def diagnostico_estacionalidad(ret, rezagos=(5, 21, 252)):
         filas.append(fila)
 
     return pd.DataFrame(filas).round(4)
+
+
+
+
+# Prompt (Claude, 20-dic-2026): "hazlo en una sola funcion que se llame
+#   evaluar_tipo_transformacion, que reciba el nombre de la serie, perdon el
+#   dataframe base1["variable"], excluye la estacionariedad"
+# Uso: complementa a diagnostico_estacionariedad. Evalúa, solo en el tramo de
+#   diagnóstico, si conviene la diferencia simple o el retorno logarítmico:
+#   · λ de Box-Cox por el método de Guerrero (λ ≈ 0 → logaritmo; λ ≈ 1 → sin transformar);
+#   · Spearman entre |Δx_t| y x_{t-1} (positiva → cambios proporcionales al nivel);
+#   · Brown-Forsythe entre años (menor estadístico → varianza más estable);
+#   · ACF en el rezago 1 (≈ −0,5 → la serie se diferenció de más);
+#   · asimetría y curtosis en exceso (solo descriptivas).
+# Referencias: Box y Cox (1964), Guerrero (1993), Brown y Forsythe (1974).
+
+def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05, mostrar=True):
+    """
+    Evalúa si a una serie en niveles le conviene la diferencia o el retorno logarítmico.
+
+    Parameters
+    ----------
+    serie : pd.Series
+        Serie en niveles con índice de fechas, por ejemplo base1["VIX"].
+    inicio, fin : str, optional
+        Tramo de análisis. Por defecto, el tramo de diagnóstico (cfg.DEV_INI a cfg.EDA_FIN).
+    alfa : float
+        Nivel de significancia de la correlación de Spearman.
+    mostrar : bool
+        Si es True, muestra la tabla y la sugerencia.
+
+    Returns
+    -------
+    tabla : pd.DataFrame
+        Una fila por transformación candidata (diferencia y retorno logarítmico).
+    resumen : dict
+        λ de Guerrero, correlación nivel–variabilidad y transformación sugerida.
+    """
+    inicio = inicio or cfg.DEV_INI
+    fin = fin or cfg.EDA_FIN
+    nombre = serie.name or "serie"
+
+    s = serie.loc[inicio:fin].astype(float).dropna()
+    positiva = bool((s > 0).all())
+
+    # 1. Transformaciones candidatas (el retorno logarítmico solo si la serie es positiva)
+    candidatas = {"diferencia": s.diff()}
+    if positiva:
+        candidatas["retorno_log"] = 100 * np.log(s).diff()
+
+    # 2. Estadísticos por transformación
+    filas = []
+    for transf, x in candidatas.items():
+        x = x.replace([np.inf, -np.inf], np.nan).dropna()
+        grupos = [g.values for _, g in x.groupby(x.index.year) if len(g) > 20]
+        filas.append({
+            "transformación": transf,
+            "n": len(x),
+            "Brown-Forsythe años": stats.levene(*grupos, center="median").statistic,
+            "ACF1": x.autocorr(lag=1),
+            "asimetría": stats.skew(x),
+            "curtosis_exceso": stats.kurtosis(x),
+        })
+    tabla = pd.DataFrame(filas).set_index("transformación")
+
+    # 3. λ de Guerrero: el que hace más constante desv_i / media_i^(1-λ) entre años
+    lam = np.nan
+    if positiva:
+        g = s.groupby(s.index.year)
+        validos = g.size() > 20
+        m, d = g.mean()[validos], g.std()[validos]
+        grid = np.linspace(-1, 2, 61)
+        cv = [np.std(d / m ** (1 - l)) / np.mean(d / m ** (1 - l)) for l in grid]
+        lam = float(grid[int(np.argmin(cv))])
+
+    # 4. Relación nivel–variabilidad: |cambio de hoy| frente al nivel de ayer
+    rho, p_rho = stats.spearmanr(s.diff().abs().iloc[1:], s.shift(1).iloc[1:])
+
+    # 5. Sugerencia orientativa
+    if positiva and lam < 0.5 and rho > 0 and p_rho < alfa:
+        sugerida = "retorno_log"
+        motivo = "la variabilidad de los cambios crece con el nivel"
+    else:
+        sugerida = "diferencia"
+        motivo = "la variabilidad de los cambios no depende del nivel"
+    motivo += f" (λ = {lam:.2f}; Spearman = {rho:.2f}, p = {p_rho:.3g})"
+
+    if tabla.loc[sugerida, "ACF1"] < -0.4:
+        motivo += ("; atención: ACF1 cercana a −0,5 indica sobrediferenciación, "
+                   "revisar si el nivel o su logaritmo ya es estacionario")
+
+    resumen = {
+        "variable": nombre,
+        "tramo": f"{s.index.min().date()} a {s.index.max().date()}",
+        "lambda_Guerrero": lam,
+        "Spearman |Δx| vs. nivel": float(rho),
+        "p_Spearman": float(p_rho),
+        "sugerida": sugerida,
+        "motivo": motivo,
+    }
+
+    if mostrar:
+        print(f"=== {nombre} | tramo {resumen['tramo']} ===")
+        display(tabla.round(4))
+        print(f"Sugerencia: {sugerida} → {motivo}\n")
+
+    return tabla, resumen
+
+
 
 
 
