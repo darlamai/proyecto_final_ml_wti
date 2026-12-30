@@ -59,31 +59,19 @@ parkinson = {"WTI_park": ("WTI_High", "WTI_Low")}
 
 
 
-# =============================================================================
-# 3. Cortes temporales
-# =============================================================================
+# Prompt (Claude, 29-dic-2026): "necesito la parte de test, validation y train, la parte
+#   de validation usa el metodo de ventanas, pero rigete en las propiedades de las series"
+# Ventanas de 12 meses de julio a junio: los episodios extremos del EDA quedan completos
+#   dentro de una ventana.
+DEV_INI = "2001-01-02"      # primera fecha de la base
+VAL_INI = "2008-07-01"      # inicio de la validación del RF y la LSTM
+VAL_FIN = "2014-06-30"      # fin de la validación = fin del train del EGARCH y la TimeGAN
+TEST_INI = "2014-07-01"     # inicio del test (caída del petróleo 2014-2016)
+TEST_FIN = "2026-10-31"     # fin del test
+EDA_FIN = VAL_FIN           # el EDA y la elección de transformaciones usan solo datos previos al test
 
-# Prompt (Claude, 11/12-nov-2026): "Ayúdame a definir train, test y validation
-#   adecuadamente: asi tengo dividida mi data: train: ("2010-01-04", "2018-12-31"),
-#   val: ("2019-01-01", "2019-12-31"), test: ("2020-01-01", "2026-10-30")"
-# Actualización (Claude, 09-dic-2026): el desarrollo empieza en agosto de 2000 (inicio de
-#   CL=F en Yahoo Finance); los periodos de validación y el test no cambian, para que los
-#   resultados sean comparables con la versión anterior del proyecto.
-
-DEV_INI, DEV_FIN   = "2000-08-23", "2024-12-31"
-TEST_INI, TEST_FIN = "2025-01-01", "2026-10-31"
-EDA_FIN            = "2019-06-30"
-
-splits = {
-    "dev":     (DEV_INI, DEV_FIN),     # train + validación (folds walk-forward)
-    "test":    (TEST_INI, TEST_FIN),   # test final, usado una sola vez
-    "eda_fin": EDA_FIN,                # fin del tramo de diagnóstico (train más corto de los folds)
-}
-
-# Time Series Cross-Validation: 2 repeticiones × 5 folds, validación de 12 meses.
-# Cada repetición indica (año, mes) en que empieza su primera validación.
-n_folds = 5
-repeticiones = ((2020, 1), (2019, 7))
+meses_bloque = 12              # largo de cada ventana (= frecuencia de reestimación)
+ventana_rolling_anios = None   # None = ventana expansiva; 10 = análisis de robustez
 
 
 

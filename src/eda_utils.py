@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
+import matplotlib.dates as mdates
 from scipy import stats
 from arch.unitroot import PhillipsPerron
 from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
@@ -201,14 +202,16 @@ def descriptivos_precios(px):
 
 # Prompt: "Crea una función que grafique una serie temporal con su nombre y unidad."
 
-def graficar_serie_temporal(serie, nombre=None, unidad="Precio"):
+
+
+def graficar_serie_temporal(serie, nombre=None, unidad=unidad):
     """
-    Grafica una serie temporal.
+    Grafica una serie temporal con una marca en el eje X por cada año.
 
     Parameters
     ----------
     serie : pd.Series
-        Serie numérica con las fechas en el índice.
+        Serie numérica con las fechas en el índice (DatetimeIndex).
     nombre : str, optional
         Nombre para el título y la leyenda. Si no se indica, usa serie.name.
     unidad : str, default="Precio"
@@ -216,11 +219,21 @@ def graficar_serie_temporal(serie, nombre=None, unidad="Precio"):
     """
     nombre = nombre or serie.name or "Serie"
 
-    fig, ax = plt.subplots(figsize=(13, 4))
+    if not isinstance(serie.index, pd.DatetimeIndex):
+        raise TypeError("El índice de la serie debe ser un DatetimeIndex.")
+
+    fig, ax = plt.subplots(figsize=(16, 4))
     ax.plot(serie.index, serie.values, linewidth=0.8, label=nombre)
+
     ax.set_title(f"Serie temporal de {nombre}")
     ax.set_xlabel("Fecha")
     ax.set_ylabel(unidad)
+
+    # Muestra todos los años del periodo
+    ax.xaxis.set_major_locator(mdates.YearLocator(base=1))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    ax.tick_params(axis="x", labelrotation=90)
+
     ax.grid(True, alpha=0.3)
     ax.legend()
     fig.tight_layout()
@@ -438,27 +451,24 @@ def diagnostico_estacionalidad(ret, rezagos=(5, 21, 252)):
 #   · asimetría y curtosis en exceso (solo descriptivas).
 # Referencias: Box y Cox (1964), Guerrero (1993), Brown y Forsythe (1974).
 
-def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05, mostrar=True):
+def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05):
     """
-    Evalúa si a una serie en niveles le conviene la diferencia o el retorno logarítmico.
+    Compara la primera diferencia y el retorno logarítmico de una serie en niveles.
 
     Parameters
     ----------
     serie : pd.Series
         Serie en niveles con índice de fechas, por ejemplo base1["VIX"].
     inicio, fin : str, optional
-        Tramo de análisis. Por defecto, el tramo de diagnóstico (cfg.DEV_INI a cfg.EDA_FIN).
+        Tramo de análisis. Por defecto, cfg.DEV_INI a cfg.EDA_FIN.
     alfa : float
-        Nivel de significancia de la correlación de Spearman.
-    mostrar : bool
-        Si es True, muestra la tabla y la sugerencia.
+        Nivel de significancia de las pruebas.
 
     Returns
     -------
-    tabla : pd.DataFrame
-        Una fila por transformación candidata (diferencia y retorno logarítmico).
-    resumen : dict
-        λ de Guerrero, correlación nivel–variabilidad y transformación sugerida.
+    pd.DataFrame
+        Índice (variable, transformación), una columna por indicador
+        y la columna final "sugerida".
     """
     inicio = inicio or cfg.DEV_INI
     fin = fin or cfg.EDA_FIN
@@ -466,28 +476,21 @@ def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05, mostrar
 
     s = serie.loc[inicio:fin].astype(float).dropna()
     positiva = bool((s > 0).all())
+    if not positiva:
+        print(f"Aviso: {nombre} tiene {(s <= 0).sum()} valores ≤ 0 en el tramo; "
+              "no se evalúa el retorno logarítmico.")
 
-    # 1. Transformaciones candidatas (el retorno logarítmico solo si la serie es positiva)
+    # 1. Transformaciones candidatas
     candidatas = {"diferencia": s.diff()}
     if positiva:
         candidatas["retorno_log"] = 100 * np.log(s).diff()
+    candidatas = pd.DataFrame(candidatas).replace([np.inf, -np.inf], np.nan)
 
-    # 2. Estadísticos por transformación
-    filas = []
-    for transf, x in candidatas.items():
-        x = x.replace([np.inf, -np.inf], np.nan).dropna()
-        grupos = [g.values for _, g in x.groupby(x.index.year) if len(g) > 20]
-        filas.append({
-            "transformación": transf,
-            "n": len(x),
-            "Brown-Forsythe años": stats.levene(*grupos, center="median").statistic,
-            "ACF1": x.autocorr(lag=1),
-            "asimetría": stats.skew(x),
-            "curtosis_exceso": stats.kurtosis(x),
-        })
-    tabla = pd.DataFrame(filas).set_index("transformación")
+    # 2. Estacionariedad (ADF, PP y KPSS)
+    estac = diagnostico_estacionariedad(candidatas).set_index("serie")
+    estac["estacionaria"] = (estac["ADF_p"] < alfa) & (estac["PP_p"] < alfa) & (estac["KPSS_p"] > alfa)
 
-    # 3. λ de Guerrero: el que hace más constante desv_i / media_i^(1-λ) entre años
+    # 3. λ de Guerrero sobre la serie en niveles
     lam = np.nan
     if positiva:
         g = s.groupby(s.index.year)
@@ -497,39 +500,50 @@ def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05, mostrar
         cv = [np.std(d / m ** (1 - l)) / np.mean(d / m ** (1 - l)) for l in grid]
         lam = float(grid[int(np.argmin(cv))])
 
-    # 4. Relación nivel–variabilidad: |cambio de hoy| frente al nivel de ayer
-    rho, p_rho = stats.spearmanr(s.diff().abs().iloc[1:], s.shift(1).iloc[1:])
+    # 4. Indicadores por transformación
+    nivel_ayer = s.shift(1)
+    filas = []
+    for transf in candidatas.columns:
+        x = candidatas[transf].dropna()
+        grupos = [v.values for _, v in x.groupby(x.index.year) if len(v) > 20]
+        bf = stats.levene(*grupos, center="median")
+        rho, p_rho = stats.spearmanr(x.abs(), nivel_ayer.loc[x.index])
+        lb_p = acorr_ljungbox(x, lags=[10], return_df=True)["lb_pvalue"].iloc[0]
+        filas.append({
+            "transformación": transf,
+            "lambda_Guerrero": lam,
+            "Spearman_rho": rho,
+            "Spearman_p": p_rho,
+            "BF_stat": bf.statistic,
+            "BF_p": bf.pvalue,
+            "ACF1": x.autocorr(lag=1),
+            "LjungBox10_p": lb_p,
+            "asimetría": stats.skew(x),
+            "curtosis_exceso": stats.kurtosis(x),
+        })
 
-    # 5. Sugerencia orientativa
-    if positiva and lam < 0.5 and rho > 0 and p_rho < alfa:
+    tabla = (estac[["n", "ADF_p", "PP_p", "KPSS_p", "estacionaria"]]
+             .join(pd.DataFrame(filas).set_index("transformación")))
+
+    # 5. Sugerida: primero estacionariedad, luego relación nivel–variabilidad
+    estacionarias = tabla.index[tabla["estacionaria"]].tolist()
+    rho_d = tabla.loc["diferencia", "Spearman_rho"]
+    p_d = tabla.loc["diferencia", "Spearman_p"]
+    proporcional = positiva and lam < 0.5 and rho_d > 0 and p_d < alfa
+
+    if not estacionarias:
+        sugerida = "ninguna"
+    elif proporcional and "retorno_log" in estacionarias:
         sugerida = "retorno_log"
-        motivo = "la variabilidad de los cambios crece con el nivel"
-    else:
+    elif "diferencia" in estacionarias:
         sugerida = "diferencia"
-        motivo = "la variabilidad de los cambios no depende del nivel"
-    motivo += f" (λ = {lam:.2f}; Spearman = {rho:.2f}, p = {p_rho:.3g})"
+    else:
+        sugerida = estacionarias[0]
 
-    if tabla.loc[sugerida, "ACF1"] < -0.4:
-        motivo += ("; atención: ACF1 cercana a −0,5 indica sobrediferenciación, "
-                   "revisar si el nivel o su logaritmo ya es estacionario")
-
-    resumen = {
-        "variable": nombre,
-        "tramo": f"{s.index.min().date()} a {s.index.max().date()}",
-        "lambda_Guerrero": lam,
-        "Spearman |Δx| vs. nivel": float(rho),
-        "p_Spearman": float(p_rho),
-        "sugerida": sugerida,
-        "motivo": motivo,
-    }
-
-    if mostrar:
-        print(f"=== {nombre} | tramo {resumen['tramo']} ===")
-        display(tabla.round(4))
-        print(f"Sugerencia: {sugerida} → {motivo}\n")
-
-    return tabla, resumen
-
+    tabla["sugerida"] = sugerida
+    tabla.index.name = "transformación"
+    tabla = tabla.assign(variable=nombre).reset_index().set_index(["variable", "transformación"])
+    return tabla
 
 
 
@@ -825,6 +839,56 @@ def outliers_z(r, k=None):
     k = cfg.umbral_outlier_z if k is None else k
     r = r.dropna()
     return r[(r - r.mean()).abs() > k * r.std()]
+
+
+
+
+
+# Prompt (Claude, 29-dic-2026): "dame en este chat esa parte y las graficas" (esquema de la TimeGAN)
+def graficar_esquema_timegan(bloques_test, train_ini=cfg.DEV_INI, train_fin=cfg.VAL_FIN,
+                             test_ini=cfg.TEST_INI, test_fin=cfg.TEST_FIN):
+    D = mdates.date2num
+    C_TRAIN, C_GAN, C_TEST = "#2f6db5", "#8e5bc6", "#3a9d5d"
+    fig, ax = plt.subplots(figsize=(16, 4.6))
+    t0, t1 = D(pd.Timestamp(train_ini)), D(pd.Timestamp(train_fin) + pd.Timedelta(days=1))
+    ax.axvspan(pd.Timestamp(test_ini), pd.Timestamp(test_fin), color=C_TEST, alpha=0.07)
+    ax.axvline(pd.Timestamp(test_ini), color="black", ls="--", lw=1)
+
+    ax.barh(2, t1 - t0, left=t0, height=0.62, color=C_TRAIN, edgecolor="white")
+    ax.text((t0 + t1) / 2, 2, "Entrenamiento de la TimeGAN con secuencias reales (2001 – jun 2014)",
+            ha="center", va="center", color="white", fontsize=8.5, fontweight="bold")
+    ax.barh(1, t1 - t0, left=t0, height=0.62, color=C_GAN, edgecolor="white")
+    ax.text((t0 + t1) / 2, 1, "Calidad: sintético vs. real (hechos estilizados, t-SNE, discriminative score)",
+            ha="center", va="center", color="white", fontsize=8.5, fontweight="bold")
+    for i, f in enumerate(bloques_test.itertuples()):
+        b0, b1 = D(f.val_ini), D(f.val_fin + pd.Timedelta(days=1))
+        ax.barh(0, b1 - b0, left=b0, height=0.62, color=C_TEST, alpha=1 if i % 2 == 0 else 0.7,
+                edgecolor="white")
+        ax.text((b0 + b1) / 2, 0, f"T{i+1}", ha="center", va="center", color="white", fontsize=7.5)
+    ax.text(D(pd.Timestamp("2009-06-01")), 0, "Mejor modelo reentrenado con real + sintético\n"
+            "(o solo sintético: TSTR) en cada ventana →", ha="center", va="center", fontsize=8.5, color="0.25")
+    ax.set_yticks([2, 1, 0], ["Entrenamiento", "Calidad", "Uso en test"], fontsize=9)
+    ax.set_ylim(-0.6, 3.6)
+
+    for nombre, fecha in EPISODIOS_EDA.items():
+        d = pd.Timestamp(fecha)
+        ax.axvline(d, color="crimson", lw=0.7, alpha=0.5, ymax=2.75 / 4.2)
+        ax.text(d, 2.5, nombre, rotation=35, fontsize=7.5, color="crimson", ha="left", va="bottom")
+
+    ax.set_xlim(pd.Timestamp(train_ini) - pd.Timedelta(days=60), pd.Timestamp(test_fin) + pd.Timedelta(days=200))
+    ax.xaxis.set_major_locator(mdates.YearLocator(1))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    ax.tick_params(axis="x", labelrotation=90, labelsize=8.5)
+    ax.grid(axis="x", alpha=0.25)
+    for s in ("top", "right"):
+        ax.spines[s].set_visible(False)
+    ax.legend(handles=[Patch(color=C_TRAIN, label="Datos reales del train"),
+                       Patch(color=C_GAN, label="Evaluación de las series sintéticas"),
+                       Patch(color=C_TEST, label="Test real: pronóstico a un día (13 ventanas)")],
+              loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, frameon=False, fontsize=9)
+    ax.set_title("Esquema de entrenamiento y uso: TimeGAN", fontsize=12)
+    plt.tight_layout()
+    return fig
 
 
 
