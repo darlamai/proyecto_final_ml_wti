@@ -204,7 +204,7 @@ def descriptivos_precios(px):
 
 
 
-def graficar_serie_temporal(serie, nombre=None, unidad=unidad):
+def graficar_serie_temporal(serie, nombre=None, unidad="Precio"):
     """
     Grafica una serie temporal con una marca en el eje X por cada año.
 
