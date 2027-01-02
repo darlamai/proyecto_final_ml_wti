@@ -320,32 +320,80 @@ def indices_fold(idx, fila):
 #  Prompt (Claude, 12-nov-2026): Cambia esta funcion para determinar el train+validation y el test"
 
 
-def graficar_niveles_con_cortes(base, columnas=None, splits=None, mostrar_eda=True):
-    """Niveles de cada serie con el corte desarrollo (train+val) / test final.
+def graficar_niveles_con_cortes(
+    base,
+    columnas=None,
+    mostrar_eda=True,
+):
+    """Grafica los niveles e indica los cortes de validación y test."""
 
-    splits: dict con "dev" y "test" como (inicio, fin) y, opcional, "eda_fin".
-    """
     columnas = columnas or list(base.columns)
-    splits = splits or cfg.splits
-    dev_fin = pd.Timestamp(splits["dev"][1])
-    test_ini, test_fin = map(pd.Timestamp, splits["test"])
-    eda_fin = pd.Timestamp(splits["eda_fin"]) if mostrar_eda and "eda_fin" in splits else None
 
-    fig, axes = plt.subplots(len(columnas), 1, figsize=(13, 2.3 * len(columnas)), sharex=True)
-    for ax, c in zip(np.atleast_1d(axes), columnas):
-        ax.plot(base.index, base[c], lw=0.7)
-        ax.axvspan(test_ini, min(test_fin, base.index.max()), color="red", alpha=0.08)
-        ax.axvline(dev_fin, color="red", ls="--", lw=1)
+    val_ini = pd.Timestamp(cfg.VAL_INI)
+    test_ini = pd.Timestamp(cfg.TEST_INI)
+    test_fin = min(pd.Timestamp(cfg.TEST_FIN), base.index.max())
+    eda_fin = pd.Timestamp(cfg.EDA_FIN) if mostrar_eda else None
+
+    fig, axes = plt.subplots(
+        len(columnas),
+        1,
+        figsize=(13, 2.3 * len(columnas)),
+        sharex=True,
+    )
+    axes = np.atleast_1d(axes)
+
+    for i, (ax, columna) in enumerate(zip(axes, columnas)):
+        ax.plot(base.index, base[columna], lw=0.7)
+
+        ax.axvline(
+            val_ini,
+            color="orange",
+            linestyle="--",
+            lw=1,
+            label="Inicio de validación" if i == 0 else None,
+        )
+        ax.axvspan(
+            test_ini,
+            test_fin,
+            color="red",
+            alpha=0.08,
+            label="Período de test" if i == 0 else None,
+        )
+        ax.axvline(
+            test_ini,
+            color="red",
+            linestyle="--",
+            lw=1,
+            label="Inicio de test" if i == 0 else None,
+        )
+
         if eda_fin is not None:
-            ax.axvline(eda_fin, color="grey", ls=":", lw=1)
-        ax.set_ylabel(c); ax.grid(alpha=0.3)
+            ax.axvline(
+                eda_fin,
+                color="grey",
+                linestyle=":",
+                lw=1,
+                label="Fin del tramo de diagnóstico" if i == 0 else None,
+            )
 
-    titulo = "Niveles: desarrollo (train + validación) | test final (sombreado rojo)"
-    if eda_fin is not None:
-        titulo += f"\nlínea roja: fin del tramo de diagnóstico ({eda_fin.date()})"
-    np.atleast_1d(axes)[0].set_title(titulo)
-    plt.tight_layout(); plt.show()
+        ax.set_ylabel(columna)
+        ax.grid(alpha=0.3)
 
+    titulo = "Niveles: entrenamiento, validación y test"
+    if mostrar_eda:
+        titulo += f"\nFin del tramo de diagnóstico: {eda_fin.date()}"
+
+    axes[0].set_title(titulo)
+    axes[0].legend(loc="best", fontsize=8)
+
+    # Mantener todos los datos, pero etiquetar el eje por año para evitar
+    # que miles de fechas diarias se superpongan.
+    axes[-1].xaxis.set_major_locator(mdates.YearLocator(1))
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    axes[-1].tick_params(axis="x", labelbottom=True, rotation=45, labelsize=8)
+
+    plt.tight_layout()
+    plt.show()
 
 # Prompt (Claude, 12-nov-2026):  "Agrega a esta función que diagnostica la estacionariedad
 #  la prueba de Phillips-Perron a las
@@ -386,7 +434,7 @@ def diagnostico_estacionariedad(ret):
             "PP_lags": pp.lags,
         })
 
-    return pd.DataFrame(filas).round(4)
+    return pd.DataFrame(filas).round(6)
 
 
 
@@ -434,7 +482,7 @@ def diagnostico_estacionalidad(ret, rezagos=(5, 21, 252)):
 
         filas.append(fila)
 
-    return pd.DataFrame(filas).round(4)
+    return pd.DataFrame(filas).round(6)
 
 
 
@@ -451,24 +499,34 @@ def diagnostico_estacionalidad(ret, rezagos=(5, 21, 252)):
 #   · asimetría y curtosis en exceso (solo descriptivas).
 # Referencias: Box y Cox (1964), Guerrero (1993), Brown y Forsythe (1974).
 
-def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05):
+def evaluar_tipo_transformacion(
+    serie,
+    inicio=None,
+    fin=None,
+    alfa=0.05,
+    rezagos_estacionalidad=(5, 21, 252),
+):
     """
-    Compara la primera diferencia y el retorno logarítmico de una serie en niveles.
+    Compara la primera diferencia y el retorno logarítmico de una serie
+    en niveles. Incluye diagnósticos de estacionariedad, variabilidad,
+    dependencia temporal y estacionalidad.
 
     Parameters
     ----------
     serie : pd.Series
-        Serie en niveles con índice de fechas, por ejemplo base1["VIX"].
+        Serie en niveles con índice de fechas.
     inicio, fin : str, optional
         Tramo de análisis. Por defecto, cfg.DEV_INI a cfg.EDA_FIN.
     alfa : float
         Nivel de significancia de las pruebas.
+    rezagos_estacionalidad : tuple
+        Rezagos usados para calcular la ACF estacional.
 
     Returns
     -------
     pd.DataFrame
-        Índice (variable, transformación), una columna por indicador
-        y la columna final "sugerida".
+        Tabla con índice (variable, transformación) y los indicadores
+        de cada transformación candidata.
     """
     inicio = inicio or cfg.DEV_INI
     fin = fin or cfg.EDA_FIN
@@ -476,60 +534,125 @@ def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05):
 
     s = serie.loc[inicio:fin].astype(float).dropna()
     positiva = bool((s > 0).all())
-    if not positiva:
-        print(f"Aviso: {nombre} tiene {(s <= 0).sum()} valores ≤ 0 en el tramo; "
-              "no se evalúa el retorno logarítmico.")
 
-    # 1. Transformaciones candidatas
+    if not positiva:
+        print(
+            f"Aviso: {nombre} tiene {(s <= 0).sum()} valores ≤ 0 "
+            "en el tramo; no se evalúa el retorno logarítmico."
+        )
+
+    # 1. Crear transformaciones candidatas
     candidatas = {"diferencia": s.diff()}
+
     if positiva:
         candidatas["retorno_log"] = 100 * np.log(s).diff()
-    candidatas = pd.DataFrame(candidatas).replace([np.inf, -np.inf], np.nan)
 
-    # 2. Estacionariedad (ADF, PP y KPSS)
+    candidatas = (
+        pd.DataFrame(candidatas)
+        .replace([np.inf, -np.inf], np.nan)
+    )
+
+    # 2. Estacionariedad: ADF, PP y KPSS
     estac = diagnostico_estacionariedad(candidatas).set_index("serie")
-    estac["estacionaria"] = (estac["ADF_p"] < alfa) & (estac["PP_p"] < alfa) & (estac["KPSS_p"] > alfa)
+    estac["estacionaria"] = (
+        (estac["ADF_p"] < alfa)
+        & (estac["PP_p"] < alfa)
+        & (estac["KPSS_p"] > alfa)
+    )
 
-    # 3. λ de Guerrero sobre la serie en niveles
+    # 3. Estacionalidad en cada transformación candidata
+    estac_estacional = (
+        diagnostico_estacionalidad(
+            candidatas,
+            rezagos=rezagos_estacionalidad,
+        )
+        .set_index("serie")
+        .drop(columns="n")
+    )
+
+    # 4. Lambda de Guerrero sobre la serie original en niveles
     lam = np.nan
+
     if positiva:
         g = s.groupby(s.index.year)
         validos = g.size() > 20
-        m, d = g.mean()[validos], g.std()[validos]
-        grid = np.linspace(-1, 2, 61)
-        cv = [np.std(d / m ** (1 - l)) / np.mean(d / m ** (1 - l)) for l in grid]
-        lam = float(grid[int(np.argmin(cv))])
+        m = g.mean()[validos]
+        d = g.std()[validos]
 
-    # 4. Indicadores por transformación
+        if len(m) > 0:
+            grid = np.linspace(-1, 2, 61)
+            cv = [
+                np.std(d / m ** (1 - l)) / np.mean(d / m ** (1 - l))
+                for l in grid
+            ]
+            lam = float(grid[int(np.argmin(cv))])
+
+    # 5. Indicadores por transformación
     nivel_ayer = s.shift(1)
     filas = []
+
     for transf in candidatas.columns:
         x = candidatas[transf].dropna()
-        grupos = [v.values for _, v in x.groupby(x.index.year) if len(v) > 20]
-        bf = stats.levene(*grupos, center="median")
-        rho, p_rho = stats.spearmanr(x.abs(), nivel_ayer.loc[x.index])
-        lb_p = acorr_ljungbox(x, lags=[10], return_df=True)["lb_pvalue"].iloc[0]
+
+        grupos = [
+            v.values
+            for _, v in x.groupby(x.index.year)
+            if len(v) > 20
+        ]
+
+        if len(grupos) >= 2:
+            bf = stats.levene(*grupos, center="median")
+            bf_stat, bf_p = bf.statistic, bf.pvalue
+        else:
+            bf_stat, bf_p = np.nan, np.nan
+
+        rho, p_rho = stats.spearmanr(
+            x.abs(),
+            nivel_ayer.loc[x.index],
+        )
+
+        lb_p = acorr_ljungbox(
+            x,
+            lags=[10],
+            return_df=True,
+        )["lb_pvalue"].iloc[0]
+
         filas.append({
             "transformación": transf,
             "lambda_Guerrero": lam,
             "Spearman_rho": rho,
             "Spearman_p": p_rho,
-            "BF_stat": bf.statistic,
-            "BF_p": bf.pvalue,
+            "BF_stat": bf_stat,
+            "BF_p": bf_p,
             "ACF1": x.autocorr(lag=1),
             "LjungBox10_p": lb_p,
             "asimetría": stats.skew(x),
             "curtosis_exceso": stats.kurtosis(x),
         })
 
-    tabla = (estac[["n", "ADF_p", "PP_p", "KPSS_p", "estacionaria"]]
-             .join(pd.DataFrame(filas).set_index("transformación")))
+    indicadores = pd.DataFrame(filas).set_index("transformación")
 
-    # 5. Sugerida: primero estacionariedad, luego relación nivel–variabilidad
+    # 6. Integrar todos los diagnósticos
+    tabla = (
+        estac[
+            ["n", "ADF_p", "PP_p", "KPSS_p", "estacionaria"]
+        ]
+        .join(indicadores)
+        .join(estac_estacional)
+    )
+
+    # 7. Sugerir transformación según estacionariedad
     estacionarias = tabla.index[tabla["estacionaria"]].tolist()
+
     rho_d = tabla.loc["diferencia", "Spearman_rho"]
     p_d = tabla.loc["diferencia", "Spearman_p"]
-    proporcional = positiva and lam < 0.5 and rho_d > 0 and p_d < alfa
+
+    proporcional = (
+        positiva
+        and lam < 0.5
+        and rho_d > 0
+        and p_d < alfa
+    )
 
     if not estacionarias:
         sugerida = "ninguna"
@@ -542,8 +665,13 @@ def evaluar_tipo_transformacion(serie, inicio=None, fin=None, alfa=0.05):
 
     tabla["sugerida"] = sugerida
     tabla.index.name = "transformación"
-    tabla = tabla.assign(variable=nombre).reset_index().set_index(["variable", "transformación"])
-    return tabla
+
+    return (
+        tabla
+        .assign(variable=nombre)
+        .reset_index()
+        .set_index(["variable", "transformación"])
+    )
 
 
 
@@ -844,170 +972,60 @@ def outliers_z(r, k=None):
 
 
 
-# Prompt (Claude, 29-dic-2026): "dame en este chat esa parte y las graficas" (esquema de la TimeGAN)
-def graficar_esquema_timegan(bloques_test, train_ini=cfg.DEV_INI, train_fin=cfg.VAL_FIN,
-                             test_ini=cfg.TEST_INI, test_fin=cfg.TEST_FIN):
-    D = mdates.date2num
-    C_TRAIN, C_GAN, C_TEST = "#2f6db5", "#8e5bc6", "#3a9d5d"
-    fig, ax = plt.subplots(figsize=(16, 4.6))
-    t0, t1 = D(pd.Timestamp(train_ini)), D(pd.Timestamp(train_fin) + pd.Timedelta(days=1))
-    ax.axvspan(pd.Timestamp(test_ini), pd.Timestamp(test_fin), color=C_TEST, alpha=0.07)
-    ax.axvline(pd.Timestamp(test_ini), color="black", ls="--", lw=1)
-
-    ax.barh(2, t1 - t0, left=t0, height=0.62, color=C_TRAIN, edgecolor="white")
-    ax.text((t0 + t1) / 2, 2, "Entrenamiento de la TimeGAN con secuencias reales (2001 – jun 2014)",
-            ha="center", va="center", color="white", fontsize=8.5, fontweight="bold")
-    ax.barh(1, t1 - t0, left=t0, height=0.62, color=C_GAN, edgecolor="white")
-    ax.text((t0 + t1) / 2, 1, "Calidad: sintético vs. real (hechos estilizados, t-SNE, discriminative score)",
-            ha="center", va="center", color="white", fontsize=8.5, fontweight="bold")
-    for i, f in enumerate(bloques_test.itertuples()):
-        b0, b1 = D(f.val_ini), D(f.val_fin + pd.Timedelta(days=1))
-        ax.barh(0, b1 - b0, left=b0, height=0.62, color=C_TEST, alpha=1 if i % 2 == 0 else 0.7,
-                edgecolor="white")
-        ax.text((b0 + b1) / 2, 0, f"T{i+1}", ha="center", va="center", color="white", fontsize=7.5)
-    ax.text(D(pd.Timestamp("2009-06-01")), 0, "Mejor modelo reentrenado con real + sintético\n"
-            "(o solo sintético: TSTR) en cada ventana →", ha="center", va="center", fontsize=8.5, color="0.25")
-    ax.set_yticks([2, 1, 0], ["Entrenamiento", "Calidad", "Uso en test"], fontsize=9)
-    ax.set_ylim(-0.6, 3.6)
-
-    for nombre, fecha in EPISODIOS_EDA.items():
-        d = pd.Timestamp(fecha)
-        ax.axvline(d, color="crimson", lw=0.7, alpha=0.5, ymax=2.75 / 4.2)
-        ax.text(d, 2.5, nombre, rotation=35, fontsize=7.5, color="crimson", ha="left", va="bottom")
-
-    ax.set_xlim(pd.Timestamp(train_ini) - pd.Timedelta(days=60), pd.Timestamp(test_fin) + pd.Timedelta(days=200))
-    ax.xaxis.set_major_locator(mdates.YearLocator(1))
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
-    ax.tick_params(axis="x", labelrotation=90, labelsize=8.5)
-    ax.grid(axis="x", alpha=0.25)
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    ax.legend(handles=[Patch(color=C_TRAIN, label="Datos reales del train"),
-                       Patch(color=C_GAN, label="Evaluación de las series sintéticas"),
-                       Patch(color=C_TEST, label="Test real: pronóstico a un día (13 ventanas)")],
-              loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, frameon=False, fontsize=9)
-    ax.set_title("Esquema de entrenamiento y uso: TimeGAN", fontsize=12)
-    plt.tight_layout()
-    return fig
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+# Prompt (Claude, 29-dic-2026): bloques walk-forward para el ajuste de hiperparámetros y
+#   para la evaluación fuera de muestra con reestimación periódica.
+def bloques_walk_forward(val_ini, val_fin, meses=cfg.meses_bloque,
+                         train_ini=cfg.DEV_INI, ventana_anios=cfg.ventana_rolling_anios):
+    """
+    Divide el periodo [val_ini, val_fin] en ventanas consecutivas de `meses` meses.
+
+    En cada ventana, el modelo se entrena con los datos anteriores al inicio de la ventana
+    y pronostica a un día cada sesión de la ventana, sin reestimarse dentro de ella.
+
+    Parameters
+    ----------
+    val_ini, val_fin : str o pd.Timestamp
+        Inicio y fin del periodo que se divide en ventanas (validación o test).
+    meses : int
+        Largo de cada ventana en meses (= frecuencia de reestimación).
+    train_ini : str o pd.Timestamp
+        Primera fecha del entrenamiento.
+    ventana_anios : int o None
+        None usa ventana expansiva (el train siempre empieza en train_ini).
+        Un número usa ventana móvil de ese largo en años.
+
+    Returns
+    -------
+    pd.DataFrame
+        Una fila por ventana con: bloque, train_ini, train_fin, val_ini, val_fin.
+        La última ventana se recorta en val_fin si no completa los `meses`.
+    """
+    filas = []
+    inicio = pd.Timestamp(val_ini)
+    fin_total = pd.Timestamp(val_fin)
+    bloque = 1
+
+    while inicio <= fin_total:
+        # Fin de la ventana: `meses` meses después, sin pasar de val_fin
+        fin = min(inicio + pd.DateOffset(months=meses) - pd.Timedelta(days=1), fin_total)
+
+        # Inicio del train: fijo (expansiva) o `ventana_anios` antes del inicio (móvil)
+        if ventana_anios is None:
+            t_ini = pd.Timestamp(train_ini)
+        else:
+            t_ini = max(pd.Timestamp(train_ini), inicio - pd.DateOffset(years=ventana_anios))
+
+        filas.append({
+            "bloque": bloque,
+            "train_ini": t_ini,
+            "train_fin": inicio - pd.Timedelta(days=1),   # el train termina el día anterior a la ventana
+            "val_ini": inicio,
+            "val_fin": fin,
+        })
+        inicio = fin + pd.Timedelta(days=1)
+        bloque += 1
+
+    return pd.DataFrame(filas)
 
 
 

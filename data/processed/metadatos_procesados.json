@@ -1,0 +1,52 @@
+{
+  "transformaciones": {
+    "WTI": "logret",
+    "VIX": "logret",
+    "DXY": "logret",
+    "GOLD": "logret",
+    "SP500": "diff",
+    "NG": "logret",
+    "TNX": "diff"
+  },
+  "sesiones_excluidas": [
+    "2020-04-20",
+    "2020-04-21"
+  ],
+  "fechas": {
+    "DEV_INI": "2001-01-02",
+    "VAL_INI": "2008-07-01",
+    "VAL_FIN": "2014-06-30",
+    "TEST_INI": "2014-07-01",
+    "TEST_FIN": "2026-10-31"
+  },
+  "tramos": {
+    "Train inicial": {
+      "inicio": "2001-01-03",
+      "fin": "2008-06-30",
+      "sesiones": 1873
+    },
+    "Validación": {
+      "inicio": "2008-07-01",
+      "fin": "2014-06-30",
+      "sesiones": 1510
+    },
+    "Test": {
+      "inicio": "2014-07-01",
+      "fin": "2026-10-30",
+      "sesiones": 3101
+    }
+  },
+  "n_ventanas": {
+    "validacion": 6,
+    "test": 13
+  },
+  "columnas": [
+    "WTI",
+    "VIX",
+    "DXY",
+    "GOLD",
+    "SP500",
+    "NG",
+    "TNX"
+  ]
+}

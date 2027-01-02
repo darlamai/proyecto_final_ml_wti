@@ -48,7 +48,7 @@ transf = {
     "VIX":   "logret",
     "DXY":   "logret",
     "GOLD":  "logret",
-    "SP500": "logret",
+    "SP500": "diff",
     "NG":    "logret",
     "TNX":   "diff",
 }
